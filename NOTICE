@@ -1,0 +1,16 @@
+ps5-retro-trophies
+Copyright (C) 2026 natko
+
+This project is licensed under the GNU General Public License v3.0 or later
+(see LICENSE).
+
+Third-party attributions:
+- ShellUI ELF injection (libNineS, libonion_elfldr), x64 detour/trampoline
+  hooking (libonion_detour), and process/ucred helpers (libonion_proc) are
+  derived from:
+  - OnionHEN (https://github.com/aydencharles/onionHEN) — GPL-3.0
+  - ZhiThemes (https://github.com/itsRealZhi/ZhiThemes) — GPL-3.0
+- PS5 Trophy2 (TRPTITLE.DAT) binary format & SHA-256 block hashing adapted from:
+  - RecompTrophy (https://github.com/cptlamarca/RecompTrophy) — GPL-3.0
+- Browser-close safeguard and ShellUI watcher patterns adapted from:
+  - ps5-badge-loader — GPL-3.0
