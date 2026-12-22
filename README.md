@@ -5,6 +5,12 @@ the PS5's native Trophy system for retro game forwarders — complete with Home
 Screen Trophy Cards, full PS5 Trophy Lists, automatic sync when you exit a game,
 native PS5 trophy popups + chime, and a built-in Web Dashboard.
 
+![Native PS5 Trophy List for a retro game](screenshots/trophies.png)
+
+| | |
+| --- | --- |
+| ![PS5 Home Screen Trophy Card](screenshots/ps5_home.png) | ![PS5 Retro Trophies Web Dashboard (port 9095)](screenshots/web_ui.png) |
+
 ## Features
 
 - **Native PS5 Trophy Cards & Trophy Lists**: View unlocked/locked achievements,
