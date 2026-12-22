@@ -1,12 +1,50 @@
 # ps5-retro-trophies
 
-Standalone PlayStation 5 payload that brings **native PS5 Trophy Cards, Trophy Lists, automatic RetroAchievements sync-on-exit, native PS5 trophy popups + chime, and a built-in Web Dashboard** to retro game forwarders.
+Standalone PlayStation 5 payload that brings **RetroAchievements** directly into
+the PS5's native Trophy system for retro game forwarders — complete with Home
+Screen Trophy Cards, full PS5 Trophy Lists, automatic sync when you exit a game,
+native PS5 trophy popups + chime, and a built-in Web Dashboard.
 
 ## Features
-- **Native PS5 Trophy Cards & Lists** — hooks `libSceNpTrophy2.sprx :: sceNpTrophy2SystemListTitlesByNpTitleId` dynamically (zero hardcoded offsets, zero JS/React/Mono hooks, fully compatible with `ps5-badge-loader` and `ZhiThemes` in any load order).
-- **Embedded Web Dashboard (`http://<ps5-ip>:9095`)** — view installed retro trophy sets & individual trophies, create new trophy sets (browse `/data/homebrew` forwarders, search RetroAchievements by title or ID), sync one/all games, delete sets (`NPWR8xxxx_00` only), backup & restore, edit settings, and view live logs. Automatically falls back to the next free port if `9095` is busy.
-- **Automatic Sync-on-Exit + Native PS5 Trophy Popups** — detects when a synced forwarder (Direct Launch or legacy handoff) closes, fetches newly unlocked RetroAchievements, updates `TRPTITLE.DAT`, and triggers Sony's native `InteractiveToastTrophy` banner + chime.
-- **100% Standalone** — stores all configuration and state under `/data/ps5-retro-trophies/` (auto-creates `settings.ini` on first launch). Also reads/mirrors `/data/forwarder-manager/trophy-cards.json` when present so Forwarder Manager and `ps5-badge-loader` work seamlessly out of the box.
+
+- **Native PS5 Trophy Cards & Trophy Lists**: View unlocked/locked achievements,
+  icons, descriptions, and progress percentages directly on the PS5 Home Screen
+  and in the native PS5 Trophies menu.
+- **Automatic Sync-on-Exit & Native Popups**: Unlocks earned in your emulator
+  appear as real PS5 trophy notifications with the native chime as soon as you
+  return to the Home Screen.
+- **Embedded Web Dashboard (`http://<ps5-ip>:9095`)**:
+  - Browse installed retro trophy sets and inspect individual trophies.
+  - Create new trophy sets by browsing `/data/homebrew` forwarders and searching
+    RetroAchievements by game title or RA Game ID.
+  - Sync a single game or all linked games on demand.
+  - Safely delete retro trophy sets (restricted to `NPWR8xxxx_00` IDs only).
+  - Backup and restore your retro trophy data.
+  - Edit settings and view live payload logs.
+- **Zero-Config Credential Auto-Detection**: Leave `ra_username` and
+  `ra_api_key` blank to automatically pick up your RetroAchievements login from
+  installed emulators (PS5SX2 / PCSX2, SwanStation, RetroArch).
+- **100% Standalone (with RetroTile & `ps5-badge-loader` integration)**: Stores
+  all state under `/data/ps5-retro-trophies/` and automatically mirrors
+  `trophy-cards.json` so RetroTile and `ps5-badge-loader` work seamlessly out of
+  the box.
+
+## How it works
+
+1. **Injects a lightweight ShellUI hook** (`shellui_mod.elf`) into `SceShellUI`
+   that dynamically hooks `libSceNpTrophy2.sprx :: sceNpTrophy2SystemListTitlesByNpTitleId`
+   — zero hardcoded firmware offsets and zero JS/React/Mono hooks, so it stays
+   compatible with `ps5-badge-loader` and `ZhiThemes` in any load order.
+2. **Generates native PS5 Trophy packs (`NPWR8xxxx_00`)** from RetroAchievements
+   game sets (`trophy2.ucp` / `TRPTITLE.DAT`), mapping each retro forwarder tile
+   to its own native PS5 Trophy Card and Trophy List.
+3. **Syncs automatically on game exit** — watches for any linked forwarder
+   (Direct Launch or legacy handoff) to close, fetches newly unlocked
+   RetroAchievements, updates `TRPTITLE.DAT`, and fires Sony's native
+   `InteractiveToastTrophy` popup banner and chime on the PS5.
+4. **Runs an embedded Web Dashboard (`http://<ps5-ip>:9095`)** so you can manage
+   everything from a PC or phone without touching config files (automatically
+   falls back to the next free port if `9095` is busy).
 
 ## Configuration (`/data/ps5-retro-trophies/settings.ini`)
 Auto-created on first run with defaults:
