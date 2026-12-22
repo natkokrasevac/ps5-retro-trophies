@@ -38,6 +38,7 @@
 #include <unistd.h>
 
 #if defined(__PROSPERO__) || defined(__ORBIS__)
+#include <ps5/kernel.h>
 extern "C"
 {
     int sceKernelLoadStartModule(const char *path, std::size_t args, const void *argp,
@@ -1076,10 +1077,19 @@ void notify_trophy_unlocked(const std::string &set_id, const std::string &game_n
         int handle = sceKernelLoadStartModule("/system/common/lib/libSceNotification.sprx", 0,
                                               nullptr, 0, nullptr, nullptr);
         void *sym = nullptr;
-        if (handle >= 0 && sceKernelDlsym(handle, "sceNotificationSend", &sym) == 0 &&
-            sym != nullptr)
+        if (handle >= 0)
         {
-            fn = reinterpret_cast<NotifyFn>(sym);
+            if (sceKernelDlsym(handle, "sceNotificationSend", &sym) == 0 && sym != nullptr)
+            {
+                fn = reinterpret_cast<NotifyFn>(sym);
+            }
+            else
+            {
+                const std::intptr_t kaddr = kernel_dynlib_dlsym(
+                    ::getpid(), static_cast<std::uint32_t>(handle), "sceNotificationSend");
+                if (kaddr != 0)
+                    fn = reinterpret_cast<NotifyFn>(kaddr);
+            }
         }
     }
     if (fn == nullptr)

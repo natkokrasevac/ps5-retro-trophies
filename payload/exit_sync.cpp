@@ -25,6 +25,7 @@
 #include <vector>
 
 #if !defined(EXIT_SYNC_HOST_TEST)
+#include <ps5/kernel.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
 
@@ -644,26 +645,54 @@ std::unordered_map<std::uint32_t, UcpTrophyMeta> load_ucp_meta(const std::string
     return out;
 }
 
-void send_native_trophy_toast(const std::string &set_id, const std::string &game_name,
-                              std::uint32_t trophy_id, const std::string &trophy_name, int grade,
-                              int progress_percent, const int unlocked_by_grade[5])
+bool send_native_trophy_toast(const std::string &set_id, const std::string &game_name,
+                              std::uint32_t trophy_id, const std::string &trophy_name,
+                              int grade, int progress_percent,
+                              const int unlocked_by_grade[5], const LogFn &log_fn)
 {
 #if !defined(EXIT_SYNC_HOST_TEST)
     using NotifyFn = int (*)(int user_id, bool is_logged, const char *payload);
     static NotifyFn fn = nullptr;
+    static int s_handle = -1;
+    static int s_dlsym_rc = -1;
     static bool resolved = false;
     if (!resolved)
     {
         resolved = true;
-        int handle = sceKernelLoadStartModule("/system/common/lib/libSceNotification.sprx", 0,
-                                              nullptr, 0, nullptr, nullptr);
+        s_handle = sceKernelLoadStartModule("/system/common/lib/libSceNotification.sprx", 0,
+                                            nullptr, 0, nullptr, nullptr);
         void *sym = nullptr;
-        if (handle >= 0 && sceKernelDlsym(handle, "sceNotificationSend", &sym) == 0 &&
-            sym != nullptr)
-            fn = reinterpret_cast<NotifyFn>(sym);
+        if (s_handle >= 0)
+        {
+            s_dlsym_rc = sceKernelDlsym(s_handle, "sceNotificationSend", &sym);
+            if (s_dlsym_rc == 0 && sym != nullptr)
+            {
+                fn = reinterpret_cast<NotifyFn>(sym);
+            }
+            else
+            {
+                const std::intptr_t kaddr = kernel_dynlib_dlsym(
+                    ::getpid(), static_cast<std::uint32_t>(s_handle), "sceNotificationSend");
+                if (kaddr != 0)
+                {
+                    fn = reinterpret_cast<NotifyFn>(kaddr);
+                    s_dlsym_rc = 0;
+                }
+            }
+        }
     }
     if (fn == nullptr)
-        return;
+    {
+        if (log_fn)
+        {
+            char buf[160];
+            std::snprintf(buf, sizeof(buf),
+                          "native-toast: resolve failed (handle=0x%x, dlsym_rc=0x%x)",
+                          static_cast<unsigned>(s_handle), static_cast<unsigned>(s_dlsym_rc));
+            log_fn(buf);
+        }
+        return false;
+    }
 
     static constexpr const char *kGradeIcons[5] = {"", "trophy_grade1_platinum",
                                                    "trophy_grade2_gold", "trophy_grade3_silver",
@@ -728,7 +757,15 @@ void send_native_trophy_toast(const std::string &set_id, const std::string &game
     payload += std::to_string(static_cast<long>(now));
     payload += std::to_string(trophy_id);
     payload += "\"}";
-    (void)fn(0xFE, true, payload.c_str());
+    const int send_rc = fn(0xFE, true, payload.c_str());
+    if (send_rc != 0 && log_fn)
+    {
+        char buf[192];
+        std::snprintf(buf, sizeof(buf), "native-toast: set=%s tid=%u send_rc=0x%x",
+                      set_id.c_str(), trophy_id, static_cast<unsigned>(send_rc));
+        log_fn(buf);
+    }
+    return send_rc == 0;
 #else
     (void)set_id;
     (void)game_name;
@@ -737,6 +774,8 @@ void send_native_trophy_toast(const std::string &set_id, const std::string &game
     (void)grade;
     (void)progress_percent;
     (void)unlocked_by_grade;
+    (void)log_fn;
+    return true;
 #endif
 }
 
@@ -1385,12 +1424,12 @@ SyncOutcome sync_title_on_exit(const std::string &title_id, const HttpGetFn &htt
                     tname = it->second.name;
                 grade = it->second.grade;
             }
-            send_native_trophy_toast(res.np_comm_id, res.game_title, tid, tname, grade,
-                                     progress_pct, unlocked_by_grade);
+            if (send_native_trophy_toast(res.np_comm_id, res.game_title, tid, tname, grade,
+                                         progress_pct, unlocked_by_grade, log_fn))
+                res.native_toasts_sent = true;
             if (i + 1 < max_banners)
                 ::usleep(1200 * 1000);
         }
-        res.native_toasts_sent = true;
     }
 
     // Persist ach_ids cache (if newly reconstructed) and updated unlocked_count / last_sync_unix

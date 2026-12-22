@@ -843,7 +843,7 @@ CreateResult create_trophy_set(const rt::Config &cfg, const std::string &title_i
     const std::string user_hex = trophy2::detect_ps5_user_hex(root_prefix);
     std::vector<std::uint32_t> newly_unlocked;
     int total_unlocked = 0;
-    if (!trophy2::install_and_sync(set, unlocks, user_hex, cfg.native_trophy_popups,
+    if (!trophy2::install_and_sync(set, unlocks, user_hex, /*send_toasts=*/false,
                                    newly_unlocked, total_unlocked, res.error, root_prefix))
         return res;
 
