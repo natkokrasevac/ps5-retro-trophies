@@ -2,8 +2,9 @@
 
 Standalone PlayStation 5 payload that brings **RetroAchievements** directly into
 the PS5's native Trophy system for retro game forwarders — complete with Home
-Screen Trophy Cards, full PS5 Trophy Lists, automatic sync when you exit a game,
-native PS5 trophy popups + chime, and a built-in Web Dashboard.
+Screen Trophy Cards, Control Center Trophy Cards (while online), full PS5 Trophy
+Lists, live gameplay & sync-on-exit tracking, native PS5 trophy popups + chime,
+and a built-in Web Dashboard.
 
 ![Native PS5 Trophy List for a retro game](screenshots/trophies.png)
 
@@ -13,12 +14,18 @@ native PS5 trophy popups + chime, and a built-in Web Dashboard.
 
 ## Features
 
-- **Native PS5 Trophy Cards & Trophy Lists**: View unlocked/locked achievements,
-  icons, descriptions, and progress percentages directly on the PS5 Home Screen
-  and in the native PS5 Trophies menu.
-- **Automatic Sync-on-Exit & Native Popups**: Unlocks earned in your emulator
-  appear as real PS5 trophy notifications with the native chime as soon as you
-  return to the Home Screen.
+- **Native PS5 Home Screen & Control Center Trophy Cards**: View unlocked/locked
+  achievements, icons, descriptions, and progress percentages on the PS5 Home
+  Screen, in the native PS5 Trophies menu, and in the **Control Center** while
+  **Connect to the Internet** stays ON (compatible with RetroAchievements and
+  Remote Play). Supports opening the full Trophy List and **Pin to Side**
+  directly from Control Center. *(Note: Sony natively disables per-trophy
+  "Start Tracking" whenever signed out of PSN, for both retail and forwarder
+  titles.)*
+- **Live Gameplay & Sync-on-Exit with Native Popups**: Polls RetroAchievements
+  while you play (every 10 seconds) and again when you exit a game, firing real
+  PS5 trophy notifications with the native chime. Manual syncs from the Web
+  Dashboard stay silent.
 - **Embedded Web Dashboard (`http://<ps5-ip>:9095`)**:
   - Browse installed retro trophy sets and inspect individual trophies.
   - Create new trophy sets by browsing `/data/homebrew` forwarders and searching
@@ -31,23 +38,31 @@ native PS5 trophy popups + chime, and a built-in Web Dashboard.
   `ra_api_key` blank to automatically pick up your RetroAchievements login from
   installed emulators (PS5SX2 / PCSX2, SwanStation, RetroArch).
 - **100% Standalone (with RetroTile & `ps5-badge-loader` integration)**: Stores
-  all state under `/data/ps5-retro-trophies/` and automatically mirrors
-  `trophy-cards.json` so RetroTile and `ps5-badge-loader` work seamlessly out of
-  the box.
+  all state under `/data/ps5-retro-trophies/` (`trophies.json`), reuses
+  RetroTile's RA game-list cache when present, and mirrors changes to
+  `/data/forwarder-manager/trophy-cards.json` if that directory exists so
+  RetroTile and `ps5-badge-loader` stay in sync out of the box.
 
 ## How it works
 
-1. **Injects a lightweight ShellUI hook** (`shellui_mod.elf`) into `SceShellUI`
-   that dynamically hooks `libSceNpTrophy2.sprx :: sceNpTrophy2SystemListTitlesByNpTitleId`
-   — zero hardcoded firmware offsets and zero JS/React/Mono hooks, so it stays
-   compatible with `ps5-badge-loader` and `ZhiThemes` in any load order.
+1. **Injects a lightweight ShellUI module** (`shellui_mod.elf`) into `SceShellUI`
+   using 100% native C-API detours — zero hardcoded firmware offsets and zero
+   JS/React/Mono hooks, so it stays compatible with RetroTile and
+   `ps5-badge-loader` in any load order:
+   - `libSceNpTrophy2.sprx :: sceNpTrophy2SystemListTitlesByNpTitleId` — maps
+     forwarder `PPSA9xxxx` title IDs to their generated `NPWR8xxxx_00` trophy sets.
+   - `libSceNpManager.sprx :: sceNpManagerIntGetSigninState` (strictly scoped to
+     VSH/RNPS UI modules) + a one-shot `NpStateManager` signed-out notification
+     when PSN sign-in is active — activates Sony's native Control Center offline
+     Trophy Card path (`ConsolidatedOfflineTrophyUam`) without touching
+     `libSceNetCtl`, RetroAchievements, or Remote Play.
 2. **Generates native PS5 Trophy packs (`NPWR8xxxx_00`)** from RetroAchievements
-   game sets (`trophy2.ucp` / `TRPTITLE.DAT`), mapping each retro forwarder tile
+   game sets (`TROPHY.UCP` / `TRPTITLE.DAT`), mapping each retro forwarder tile
    to its own native PS5 Trophy Card and Trophy List.
-3. **Syncs automatically on game exit** — watches for any linked forwarder
-   (Direct Launch or legacy handoff) to close, fetches newly unlocked
-   RetroAchievements, updates `TRPTITLE.DAT`, and fires Sony's native
-   `InteractiveToastTrophy` popup banner and chime on the PS5.
+3. **Syncs automatically during gameplay and on game exit** — watches for any
+   linked forwarder (Direct Launch or legacy handoff), polls RetroAchievements
+   live while running and once more on exit, updates `TRPTITLE.DAT`, and fires
+   Sony's native `InteractiveToastTrophy` popup banner and chime on the PS5.
 4. **Runs an embedded Web Dashboard (`http://<ps5-ip>:9095`)** so you can manage
    everything from a PC or phone without touching config files (automatically
    falls back to the next free port if `9095` is busy).
@@ -59,16 +74,22 @@ sync_on_exit = 1
 native_trophy_popups = 1
 hardcore_only = 0
 startup_toast = 1
-web_port = 9095
+web_port = 9095 # 0 = disable web dashboard
 forwarders_root = /data/homebrew
 
-# Optional (leave blank to auto-detect from PCSX2 / SwanStation / RetroArch)
+# Optional (leave blank to auto-detect from PS5SX2 / PCSX2 / SwanStation / RetroArch)
 ra_username =
 ra_api_key =
 ```
 
+## Tested Firmwares
+
+| Firmware | Status |
+| --- | --- |
+| 13.60 | ✅ |
+
 ## Build
-Requires Docker (with `PS5_DEV_IMAGE` set to your PS5 toolchain image) and `ps5-payload-sdk` (`PS5_PAYLOAD_SDK`):
+Requires Docker (`PS5_DEV_IMAGE`, defaults to `ps5-payload-dev:latest`) and `ps5-payload-sdk` (`PS5_PAYLOAD_SDK`, defaults to `..\ps5-payload-sdk`):
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
