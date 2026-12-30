@@ -1,19 +1,26 @@
-// ps5fwdgen - Native SceShellUI hook on libSceNpTrophy2.sprx :: sceNpTrophy2SystemListTitlesByNpTitleId.
-// Maps forwarder PPSA9xxxx title IDs to their generated NPWR8xxxx_00 trophy2 sets
-// so Sony's own unmodified Game Hub renders the native Trophy Card and Trophy List.
+// ps5fwdgen - Native SceShellUI hooks for RetroAchievements forwarder Trophy Cards:
+//   1. libSceNpTrophy2.sprx :: sceNpTrophy2SystemListTitlesByNpTitleId
+//      Maps forwarder PPSA9xxxx title IDs to their generated NPWR8xxxx_00 trophy2 sets
+//      so Sony's unmodified Game Hub, Trophy List, and Control Center render native cards.
+//   2. libSceNpManager.sprx :: sceNpManagerIntGetSigninState + NpStateManager notify
+//      Ensures rnps-action-cards-host runs its native offline Control Center Trophy Card
+//      branch (ConsolidatedOfflineTrophyUam) while "Connect to the Internet" stays ON
+//      (required for RetroAchievements and Chiaki Remote Play), including when ps5-reborn
+//      or an active PSN state reports SCE_NP_SIGNIN_STATE_SIGNED_IN.
 //
-// Zero JS/React/Mono hooks -> zero conflict with ps5-badge-loader or ZhiThemes in any load order.
+// Zero JS/React/Mono hooks, zero hardcoded firmware offsets -> compatible with
+// ps5-badge-loader and ZhiThemes in any load order.
 // Copyright (C) 2026 natko
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <onion/detour.h>
+#include <onion/hde64.h>
 #include <onion/proc.h>
 #include <onion/ucred.h>
 #include <ps5/kernel.h>
 
 #include <arpa/inet.h>
 #include <atomic>
-#include <cctype>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -26,6 +33,7 @@
 #include <string>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <unistd.h>
 #include <vector>
@@ -123,7 +131,7 @@ bool is_title_id_9(const char *s)
     return true;
 }
 
-// Parse "PPSAxxxxx": { ... "np_comm_id": "NPWRxxxxx_xx" ... } from trophy-cards.json.
+// Parse "PPSAxxxxx": { ... "np_comm_id": "NPWRxxxxx_xx" ... } from trophies.json.
 std::vector<TitleMapping> parse_cards_json(const std::string &json)
 {
     std::vector<TitleMapping> out;
@@ -296,6 +304,212 @@ std::int32_t ListTitlesByNpTitleId_Hook(std::int32_t handle, const SceNpTitleId 
     return rc;
 }
 
+// ---- Control Center Offline Trophy Card Support ----
+// rnps-action-cards-host checks `checkOffline({ signedIn, connected })` (true when either
+// signedIn === 'no' or connected === 'no'). When signedIn === 'no' with Internet ON, Sony's
+// native ConsolidatedOfflineTrophyUam reads local trophy2 data via TrophyAccessor (which hits
+// our ListTitlesByNpTitleId_Hook above) while Remote Play / Chiaki and RetroAchievements keep
+// full network connectivity.
+//
+// On consoles where PSN sign-in is spoofed (e.g. ps5-reborn returning SIGNED_IN=3 at boot),
+// we scope sceNpManagerIntGetSigninState -> SIGNED_OUT(2) for VSH/RNPS UI modules and send a
+// one-shot SCE_NP_STATE_SIGNED_OUT(1) notification through libReactNative.Modules.Vsh.sprx's
+// NpStateManager so rnps-action-cards-host immediately switches to ConsolidatedOfflineTrophyUam.
+
+struct CodeRange
+{
+    std::uint64_t start;
+    std::uint64_t end;
+};
+
+constexpr std::size_t kMaxVshRanges = 8;
+CodeRange g_vsh_ranges[kMaxVshRanges] = {};
+std::size_t g_vsh_range_count = 0;
+
+using GetSigninStateFn = std::int32_t (*)(std::int32_t user_id, std::int32_t *state);
+GetSigninStateFn g_signin_orig = nullptr;
+DetourHandle g_signin_hook = {};
+bool g_signin_hook_installed = false;
+
+using NpStateCallbackAFn = void (*)(std::int32_t user_id, std::int32_t state, void *userdata);
+struct LoginUserIdList
+{
+    std::int32_t user_id[4];
+};
+using GetLoginUserIdListFn = std::int32_t (*)(LoginUserIdList *list);
+
+void collect_vsh_signin_ranges(pid_t pid)
+{
+    g_vsh_range_count = 0;
+    static constexpr const char *kTargetMods[] = {
+        "Sce.Vsh.Np.Manager.dll.sprx",
+        "libReactNative.Modules.Vsh.sprx",
+        "ReactNative.Modules.Vsh.dll.sprx",
+        "Sce.Vsh.Np.TrophyAccessor.dll.sprx",
+        "ReactNative.Modules.Vsh.Trophy.dll.sprx",
+    };
+    for (const char *name : kTargetMods)
+    {
+        if (g_vsh_range_count >= kMaxVshRanges)
+            break;
+        std::uint32_t h = 0;
+        if (kernel_dynlib_handle(pid, name, &h) != 0)
+            continue;
+        module_info_t info = {};
+        if (::syscall(SYS_dl_get_info_2, pid, 1, h, &info) != 0)
+            continue;
+        if (info.sections[0].vaddr != 0 && info.sections[0].size != 0)
+        {
+            g_vsh_ranges[g_vsh_range_count++] = {
+                info.sections[0].vaddr,
+                info.sections[0].vaddr + info.sections[0].size,
+            };
+        }
+    }
+}
+
+std::int32_t GetSigninState_Hook(std::int32_t user_id, std::int32_t *state)
+{
+    const std::int32_t rc = g_signin_orig != nullptr ? g_signin_orig(user_id, state) : -1;
+    if (g_quit.load(std::memory_order_acquire) || rc != 0 || state == nullptr || *state != 3)
+        return rc;
+
+    const std::uint64_t ra0 =
+        static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(__builtin_return_address(0)));
+    for (std::size_t i = 0; i < g_vsh_range_count; ++i)
+    {
+        if (ra0 >= g_vsh_ranges[i].start && ra0 < g_vsh_ranges[i].end)
+        {
+            *state = 2; // SCE_NP_SIGNIN_STATE_SIGNED_OUT
+            break;
+        }
+    }
+    return rc;
+}
+
+void install_offline_cc_trophy_support(pid_t pid)
+{
+    collect_vsh_signin_ranges(pid);
+    if (g_vsh_range_count == 0)
+        return;
+
+    std::uint32_t np_h = 0;
+    if (kernel_dynlib_handle(pid, "libSceNpManager.sprx", &np_h) != 0)
+        return;
+    const std::intptr_t signin_addr =
+        kernel_dynlib_dlsym(pid, np_h, "sceNpManagerIntGetSigninState");
+    if (signin_addr == 0)
+        return;
+
+    if (!InstallDetourEx(static_cast<std::uint64_t>(signin_addr),
+                         reinterpret_cast<void *>(&GetSigninState_Hook),
+                         reinterpret_cast<void **>(&g_signin_orig), &g_signin_hook))
+    {
+        log_msg("warn: sceNpManagerIntGetSigninState hook failed: %s", DetourLastError());
+        return;
+    }
+    g_signin_hook_installed = true;
+    log_msg("hooked sceNpManagerIntGetSigninState @ 0x%lx OK (scoped to %zu VSH modules)",
+            static_cast<unsigned long>(signin_addr), g_vsh_range_count);
+
+    // Check if any logged-in user currently reports SIGNED_IN (3) (e.g. ps5-reborn).
+    // If already signed out, rnps-action-cards-host is already in offline Trophy Card mode.
+    std::uint32_t us_h = 0;
+    if (kernel_dynlib_handle(pid, "libSceUserService.sprx", &us_h) != 0)
+        return;
+    const std::intptr_t users_addr =
+        kernel_dynlib_dlsym(pid, us_h, "sceUserServiceGetLoginUserIdList");
+    if (users_addr == 0)
+        return;
+    auto get_users = reinterpret_cast<GetLoginUserIdListFn>(users_addr);
+    LoginUserIdList list = {{-1, -1, -1, -1}};
+    if (get_users(&list) != 0)
+        return;
+
+    bool any_signed_in = false;
+    for (int i = 0; i < 4; ++i)
+    {
+        if (list.user_id[i] == -1)
+            continue;
+        std::int32_t st = 0;
+        if (g_signin_orig != nullptr && g_signin_orig(list.user_id[i], &st) == 0 && st == 3)
+            any_signed_in = true;
+    }
+    if (!any_signed_in)
+        return;
+
+    // Dynamically locate libReactNative.Modules.Vsh.sprx's internal NpStateManager callback and
+    // singleton by decoding `leaq cb(%rip), %rdi; leaq mgr(%rip), %rsi; call` inside the exported
+    // symbol `NpStateManagerStart`. Zero hardcoded firmware offsets.
+    std::uint32_t rn_h = 0;
+    if (kernel_dynlib_handle(pid, "libReactNative.Modules.Vsh.sprx", &rn_h) != 0)
+        return;
+    const std::intptr_t start_addr = kernel_dynlib_dlsym(pid, rn_h, "NpStateManagerStart");
+    if (start_addr == 0 || !MakeCodeReadable(static_cast<std::uint64_t>(start_addr), 208))
+        return;
+
+    const auto *code = reinterpret_cast<const std::uint8_t *>(start_addr);
+    std::size_t off = 0;
+    std::uintptr_t last_rdi_target = 0;
+    std::uintptr_t last_rsi_target = 0;
+    bool have_rdi = false;
+    bool have_rsi = false;
+    NpStateCallbackAFn np_cb = nullptr;
+    void *np_mgr = nullptr;
+
+    while (off < 192)
+    {
+        hde64s hs = {};
+        const unsigned int len = hde64_disasm(code + off, &hs);
+        if (len == 0 || (hs.flags & F_ERROR))
+            break;
+        const std::uintptr_t next_ip = static_cast<std::uintptr_t>(start_addr) + off + len;
+        if (len == 7 && code[off] == 0x48 && code[off + 1] == 0x8d && code[off + 2] == 0x3d)
+        {
+            std::int32_t disp = 0;
+            std::memcpy(&disp, code + off + 3, 4);
+            last_rdi_target = static_cast<std::uintptr_t>(static_cast<std::intptr_t>(next_ip) + disp);
+            have_rdi = true;
+            have_rsi = false;
+        }
+        else if (have_rdi && len == 7 && code[off] == 0x48 && code[off + 1] == 0x8d && code[off + 2] == 0x35)
+        {
+            std::int32_t disp = 0;
+            std::memcpy(&disp, code + off + 3, 4);
+            last_rsi_target = static_cast<std::uintptr_t>(static_cast<std::intptr_t>(next_ip) + disp);
+            have_rsi = true;
+        }
+        else if (have_rdi && have_rsi && code[off] == 0xe8)
+        {
+            np_cb = reinterpret_cast<NpStateCallbackAFn>(last_rdi_target);
+            np_mgr = reinterpret_cast<void *>(last_rsi_target);
+            break;
+        }
+        else
+        {
+            have_rdi = false;
+            have_rsi = false;
+        }
+        off += len;
+    }
+
+    if (np_cb == nullptr || np_mgr == nullptr)
+        return;
+    if (*reinterpret_cast<const std::int32_t *>(np_mgr) <= 0)
+        return;
+
+    int notified = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+        if (list.user_id[i] == -1)
+            continue;
+        np_cb(list.user_id[i], 1 /* SCE_NP_STATE_SIGNED_OUT */, np_mgr);
+        ++notified;
+    }
+    log_msg("notified NpStateManager SIGNED_OUT for %d user(s) -> Control Center offline Trophy Cards active",
+            notified);
+}
+
 template <typename T>
 bool resolve_kdyn(pid_t pid, std::uint32_t handle, const char *name, T &out)
 {
@@ -348,6 +562,8 @@ int main()
     g_hook_installed = true;
     log_msg("hooked sceNpTrophy2SystemListTitlesByNpTitleId @ 0x%lx OK",
             static_cast<unsigned long>(fn_addr));
+
+    install_offline_cc_trophy_support(pid);
     set_proc_authid(pid, old_authid);
 
     // Control server (127.0.0.1:10245) for clean /quit hot-reload
@@ -401,12 +617,13 @@ int main()
                     if (n > 0)
                     {
                         if (std::strncmp(req, "GET /version ", 13) == 0)
-                            send_http(cfd, "fwd-trophy-card 2.0\n");
+                            send_http(cfd, "fwd-trophy-card 3.0\n");
                         else if (std::strncmp(req, "POST /quit ", 11) == 0)
                         {
                             g_quit.store(true, std::memory_order_release);
-                            const bool ok = g_hook_installed && RevertDetour(&g_hook);
-                            log_msg("unloaded: reverted hook=%d", ok ? 1 : 0);
+                            const bool ok1 = g_hook_installed && RevertDetour(&g_hook);
+                            const bool ok2 = !g_signin_hook_installed || RevertDetour(&g_signin_hook);
+                            log_msg("unloaded: reverted list=%d signin=%d", ok1 ? 1 : 0, ok2 ? 1 : 0);
                             send_http(cfd, "bye\n");
                         }
                         else
